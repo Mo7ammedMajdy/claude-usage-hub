@@ -174,16 +174,37 @@ def session(transcript):
 def window(inp, ctx):
     """Usable context in tokens.
 
-    The 1M variant is only visible in the model id, which the statusline gets but a hook does
-    not — and the transcript records the model without the "[1m]" suffix. So fall back to the
-    configured default model, and to the context itself: past 200k it can only be the big one.
+    Claude Code tells the statusline the real size in context_window.context_window_size, but
+    tells a hook nothing, so each render leaves the size beside the transcript's state for the
+    hook to read. Without either (older Claude Code, or a hook before the first render), fall
+    back to the model id, the configured default model, and the context itself: past 200k it
+    can only be the big one.
     """
-    ids = [(inp.get("model") or {}).get("id") or ""]
+    size = (inp.get("context_window") or {}).get("context_window_size")
+    path = str(inp.get("transcript_path") or "")
+    saved = SCAN_DIR / (hashlib.sha1(path.encode()).hexdigest()[:16] + ".window")
+    if isinstance(size, int) and size > 0:
+        try:
+            if not saved.exists() or saved.read_text() != str(size):
+                SCAN_DIR.mkdir(parents=True, exist_ok=True)
+                saved.write_text(str(size))
+        except OSError:
+            pass
+        return size
+    try:
+        return int(saved.read_text())
+    except (OSError, ValueError):
+        pass
+    m = inp.get("model") or {}
+    ids = [m.get("id") or "", m.get("display_name") or ""]
     try:
         ids.append(json.loads((HOME / ".claude/settings.json").read_text()).get("model") or "")
     except Exception:
         pass
-    if any("1m" in i.lower() for i in ids) or ctx > 200_000 or inp.get("exceeds_200k_tokens"):
+    # The id lost its "[1m]" suffix; the display name still says "(1M context)", and the
+    # Claude 5 family (Opus/Sonnet 5.5, Fable 5) runs with 1M by default.
+    big = re.compile(r"1m|(opus|sonnet|fable)[- ]?5", re.I)
+    if any(big.search(i) for i in ids) or ctx > 200_000 or inp.get("exceeds_200k_tokens"):
         return 1_000_000
     return 200_000
 
